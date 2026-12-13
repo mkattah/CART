@@ -1,6 +1,6 @@
 # Duodenal cytotoxic CAR T-cell recruitment characterizes BCMA CAR T enterocolitis
 
-This repository contains R Markdown files, Jupyter notebooks, and other information related to the analysis and figures for the paper entitled "Duodenal cytotoxic CAR T-cell recruitment characterizes BCMA CAR T enterocolitis".
+This repository contains R Markdown files, Jupyter notebooks, and other information related to the analyses and figures for the paper entitled "Duodenal cytotoxic CAR T-cell recruitment characterizes BCMA CAR T enterocolitis".
 
 PMID: [to be added]
 
