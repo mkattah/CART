@@ -1,0 +1,119 @@
+---
+title: "Add Freemuxlet clusters to rds files"
+date: "2025-08-04"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load packages
+library(dplyr)
+library(Seurat)
+```
+
+```{r}
+# Specify the path to the .rds file saved at the end of Step 1
+file_path <- "filepath/Kattah_1A_filt_soupx_080425_QC_ADT.rds"
+
+# Load the RDS file into an R object
+sObj<- readRDS(file_path)
+```
+
+```{r}
+# Define the loadFreemuxletData function
+loadFreemuxletData <- function(my_obj, freemuxlet_data) {
+  # freemuxlet_data is already a data frame, so no need to read it again
+  
+  # Debug: Print the first few rows of freemuxlet_data to verify correct reading
+  print("First few rows of freemuxlet_data:")
+  print(head(freemuxlet_data))
+  print(paste("Total rows in freemuxlet_data:", nrow(freemuxlet_data)))
+  
+  # Merge Freemuxlet data with metadata of my_obj
+  fml <- my_obj@meta.data %>%
+    as_tibble(rownames = "cell_id") %>%
+    left_join(freemuxlet_data, by = c("cell_id"="BARCODE"))
+  
+  # Calculate droplet type composition and proportion
+  tbl <- table(fml[, "DROPLET.TYPE"])
+  my_obj@misc$scStat$fmlDropletTypeComp <- as.matrix(tbl)
+  my_obj@misc$scStat$fmlDropletTypeProp <- as.matrix(prop.table(tbl))
+  
+# Add new metadata to my_obj
+  my_obj <- AddMetaData(my_obj, fml$`DROPLET.TYPE`, "DROPLET.TYPE")
+  my_obj <- AddMetaData(my_obj, fml$`BEST.GUESS`, "BEST.GUESS")
+  
+  # Debug: Print the updated metadata to verify new columns
+  print("Updated metadata with new columns:")
+  print(head(my_obj@meta.data))
+  
+  return(my_obj)
+}
+```
+
+```{r}
+# Define the path to the freemuxlet.clust1.samples.gz file
+freemuxlet_sample_path <- "filepath/Kattah_1A_080525.clust1.samples.gz"
+
+# Check if the file exists
+if (!file.exists(freemuxlet_sample_path)) {
+  stop(paste("File not found:", freemuxlet_sample_path))
+}
+
+# Read the freemuxlet.clust1.samples.gz file
+if (grepl("gz$", freemuxlet_sample_path)) {
+  zz <- gzfile(freemuxlet_sample_path, 'rt')
+  freemuxletSampleF <- read.table(zz, header = TRUE, fill = TRUE, sep = "\t") # Added fill and sep arguments
+  close(zz)
+} else {
+  freemuxletSampleF <- read.table(freemuxlet_sample_path, header = TRUE, fill = TRUE, sep = "\t") # Added fill and sep arguments
+}
+
+# Verify the data has been read correctly
+print("First few rows of freemuxletSampleF:")
+print(head(freemuxletSampleF))
+print(paste("Total rows in freemuxletSampleF:", nrow(freemuxletSampleF)))
+
+```
+
+```{r}
+# Update the object with Freemuxlet data
+sObj_fmx<- loadFreemuxletData(sObj, freemuxletSampleF)
+
+# Verify the updated object
+print("First few rows of updated sObj filtered metadata:")
+print(head(sObj_fmx@meta.data))
+print(paste("Total rows in updated sObj metadata:", nrow(sObj_fmx@meta.data)))
+```
+
+```{r}
+#Count number of cells with a valid freemuxlet cluster assignment
+sObj_fmx@meta.data %>% filter(!is.na(BEST.GUESS)) %>% nrow()
+```
+
+```{r}
+#Create a new metadata annotation containing a single number for the best guess Freemuxlet cluster assignment
+sObj_fmx@meta.data$FMX_cluster_n7 = as.factor(sapply(as.vector(sObj_fmx@meta.data$BEST.GUESS), function(x) {
+  temp <- strsplit(x, ',')[[1]][1]  # Extract the first element before the comma
+}))
+
+# Verify the updated object
+print("First few rows of updated metadata:")
+print(head(sObj_fmx@meta.data))
+```
+
+```{r}
+# Count the number of unique entries in the FMX_cluster_n7 column
+num_unique_samples = length(unique(sObj_fmx@meta.data$FMX_cluster_n7))
+print(paste("Number of unique entries in FMX_cluster:", num_unique_samples))
+```
+
+```{r}
+#Save new .rds file
+saveRDS(sObj_fmx, file = "filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx.rds")
+```
+
+
+

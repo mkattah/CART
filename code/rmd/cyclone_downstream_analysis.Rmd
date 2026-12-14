@@ -1,0 +1,333 @@
+---
+title: "rmd_cyclone_spectral_flow_duodenal biopsies"
+date: "2025-12-22"
+output: html_document
+---
+```{r}
+#load packages
+library(dplyr)
+library(stringr)
+library(ggplot2)
+library(patchwork)
+library(tidyr)
+library(RColorBrewer)
+library(pheatmap)
+library(tibble)
+
+```
+
+
+```{r}
+#after running cyclone pipeline and reaching the final checkpoint.8
+#load checkpoint.8
+load("checkpoint_8.RData")
+```
+
+```{r}
+cell_metadata <- cell_metadata %>%
+  mutate(patient_id = str_pad(patient_id, width = 2, side = "left", pad = "0"))
+```
+
+
+```{r}
+#Following exploratory analysis (UMAP visualization, markers features plots, and heatmap of cluster-specific markers) 
+#we assingned annotations to the unsupervised clusters.
+#Annotations were incorporated into cell_metadata:
+# mapping clusters to cell type labels
+cluster_annotations <- c(
+  "1" = "CD4 CAR-T+ (IEC-EC2) ",
+  "2" = "CD8 CAR-T+ (IEC-EC1)",
+  "3" = "Treg",
+  "4" = "CD8 cytotoxic TRM",
+  "5" = "CD4 TRM",
+  "6" = "CD8 TRM",
+  "7" = "CD4 TEM",
+  "8" = "NK CD56lo",
+  "9" = "NK CD56hi",
+  "10" = "B", 
+  "11" = "Non-specific",
+  "12" = "DC-monocyte-macrophage",
+  "13" = "IEC HLA-DRlo",
+  "14" = "IEC HLA-DRlo",
+  "15" = "IEC HLA-DRint",
+   "16" = "IEC HLA-DRint",
+   "17" = "IEC HLA-DRhi",
+   "18" = "IEC HLA-DRint",
+   "19" = "IEC Ki67+ HLA-DRhi",
+   "20" = "IEC HLA-DRint",
+    "21" = "IEC HLA-DRhi",
+    "22" = "IEC Ki67+ HLA-DRint"
+    )
+
+#Add to cell_metadata
+
+cell_metadata$annotation <- cluster_annotations[as.character(cell_metadata$cluster)]
+```
+
+```{r}
+#save full cell_metadata
+write.csv(cell_metadata, "cell_metadata.csv", row.names = FALSE)
+```
+
+
+
+```{r}
+#subsampled 10% of total for UMAP visuallization
+#maintaing equal cell numbers across patients
+set.seed(1234)
+cell_metadata_sub = cell_metadata %>% group_by(patient_id) %>% sample_n(13500) %>% ungroup()
+```
+
+```{r}
+# Define a custom color palette with 10 colors
+custom_colors <- c(
+  "#E41A1C",  # red
+  "#377EB8",  # blue
+  "#4DAF4A",  # green
+  "#984EA3",  # purple
+  "#FF7F00",  # orange
+  "#FFFF33",  # yellow
+  "#A65628",  # brown
+  "#F781BF",  # pink
+  "#999999",  # gray
+  "#1B9E77"   # teal
+)
+```
+
+```{r}
+#UMAP visualizations colored by different metadata viariables 
+p <- cell_metadata_sub %>%
+  slice_sample(prop = 1) %>%   # randomize plotting order
+  ggplot(aes(UMAP1, UMAP2, color = patient_id)) +
+  geom_point(size = 0.4) +     
+  scale_color_manual(values = custom_colors) +
+  theme_bw() +
+  theme(
+    panel.border = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.line = element_line(colour = "black")
+  )
+# Save PDF
+ggsave(
+  filename = "UMAP_patient_id.pdf",
+  plot = p,
+  width = 8,
+  height = 6
+)
+```
+
+```{r}
+library(ggplot2)
+library(dplyr)
+
+set.seed(1)
+
+p1 <- cell_metadata_sub %>%
+  slice_sample(prop = 1) %>%   # randomize plotting order
+  ggplot(aes(UMAP1, UMAP2, color = patient_id)) +
+  geom_point(size = 0.4) +     # no transparency
+  scale_color_manual(values = custom_colors) +
+  theme_bw() +
+  theme(
+    panel.border = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.line = element_line(colour = "black")
+  )
+
+# Save PNG
+ggsave(
+  filename = "25_12_22_UMAP_patient_randomized.png",
+  plot = p1,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+
+# Save PDF
+ggsave(
+  filename = "25_12_22_UMAP_patient_randomized.pdf",
+  plot = p1,
+  width = 8,
+  height = 6
+)
+
+```
+
+```{r}
+# Custom color palette with 17 unique colors
+custom_colors_2 <- c(
+  "#E41A1C",  # red
+  "#377EB8",  # blue
+  "#4DAF4A",  # green
+  "#984EA3",  # purple
+  "#FF7F00",  # orange
+  "#FFFF33",  # yellow
+  "#A65628",  # brown
+  "#F781BF",  # pink
+  "#999999",  # gray
+  "#1B9E77",  # teal
+  "#D95F02",  # dark orange
+  "#7570B3",  # blue-purple
+  "#E7298A",  # magenta
+  "#66A61E",  # olive
+  "#E6AB02",  # mustard
+  "#A6761D",  # tan
+  "#666666"   # dark gray
+)
+```
+
+
+```{r}
+set.seed(1)
+
+#Make sure cluster IDs match
+cell_metadata_sub$cluster <- as.character(cell_metadata_sub$cluster)
+rownames(cluster_median_exp) <- as.character(rownames(cluster_median_exp))
+
+#Map median marker expression to each cell for selected markers
+cell_metadata_sub <- cell_metadata_sub %>%
+  mutate(
+    CD4   = cluster_median_exp[cluster, "CD4"],
+    CD8   = cluster_median_exp[cluster, "CD8"],
+    CAR_T = cluster_median_exp[cluster, "CAR-T"]
+  )
+
+#Randomize draw order once
+plot_df <- cell_metadata_sub %>%
+  slice_sample(prop = 1)
+
+#CD4 UMAP
+p_cd4 <- ggplot(plot_df, aes(UMAP1, UMAP2, color = CD4)) +
+  geom_point(size = 0.35) +
+  scale_color_viridis_c(option = "plasma") +
+  theme_classic() +
+  labs(title = "UMAP pseudocolored by CD4", color = "CD4 expr")
+
+#CD8 UMAP
+p_cd8 <- ggplot(plot_df, aes(UMAP1, UMAP2, color = CD8)) +
+  geom_point(size = 0.35) +
+  scale_color_viridis_c(option = "plasma") +
+  theme_classic() +
+  labs(title = "UMAP pseudocolored by CD8", color = "CD8 expr")
+
+#Side-by-side CD4, CD8
+combined_plot <- p_cd4 + p_cd8 + plot_layout(ncol = 2)
+
+#Save CD4,CD8
+ggsave("UMAP_CD4_CD8_sidebyside.pdf",
+       plot = combined_plot,
+       width = 14, height = 6)
+
+#CAR-T UMAP
+p_cart <- ggplot(plot_df, aes(UMAP1, UMAP2, color = CAR_T)) +
+  geom_point(size = 0.35) +
+  scale_color_viridis_c(option = "plasma") +
+  theme_classic() +
+  labs(title = "UMAP pseudocolored by CAR-T", color = "CAR-T expr")
+
+# Save CAR-T
+ggsave("UMAP_CAR-T.pdf",
+       plot = p_cart,
+       width = 7, height = 6)
+```
+
+```{r}
+#save cell_metadata_sub
+write.csv(cell_metadata_sub, "cell_metadata_sub.csv", row.names = FALSE)
+```
+
+
+```{r}
+#other UMAP visualizations
+cell_metadata_sub$condition <- factor(
+  cell_metadata_sub$condition,
+  levels = c("HC", "CAR-T", "GVHD")
+)
+
+#Define custom colors
+condition_colors <- c(
+  "HC"    = "#377EB8",  # blue
+  "IEC_EC" = "#D95F02",  # dark orange
+  "GVHD"  = "#FFFF33"   # yellow
+)
+
+#Randomize plotting order
+plot_df <- cell_metadata_sub %>%
+  slice_sample(prop = 1)
+
+#Create UMAP plot faceted by condition
+p_condition <- ggplot(plot_df, aes(x = UMAP1, y = UMAP2, color = condition)) +
+  geom_point(size = 0.4) +
+  scale_color_manual(values = condition_colors) +
+  facet_wrap(~condition, ncol = 3) +
+  theme_bw() +
+  theme(
+    panel.border = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.line = element_line(colour = "black")
+  ) +
+  labs(title = "UMAP by Condition", color = "Condition")
+
+ggsave("UMAP_by_condition.pdf",
+       plot = p_condition,
+       width = 12, height = 4)
+```
+
+```{r}
+#plotting heatmap of markers median expression for selected markers and cell types
+#Filter the heatmap data to only 7 clusters and selected markers
+selected_clusters <- c(
+  "CD4 CAR-T+ (IEC-EC2)",
+  "CD8 CAR-T+ (IEC-EC1)",
+  "Treg",
+  "CD8 cytotoxic TRM",
+  "CD4 TRM",
+  "CD8 TRM",
+  "CD4 TEM"
+)
+
+selected_markers <- c("CAR-T", "GZMB", "GZMK", "CD4", "CD8", 
+                      "CD69", "CD103", "FoxP3", "CCR7", "Ki-67", 
+                      "CD127", "CD45RA", "TIGIT", "PD-1")  # removed CD3 and CD45
+
+heatmap_df_filtered <- heatmap_df %>%
+  filter(annotation %in% selected_clusters, marker %in% selected_markers)
+
+#Create matrix with markers as rows and annotations as columns
+heatmap_mat <- heatmap_df_filtered %>%
+  group_by(marker, annotation) %>%
+  summarise(median_expr = median(median_expr), .groups = "drop") %>%
+  pivot_wider(names_from = annotation, values_from = median_expr) %>%
+  column_to_rownames("marker") %>%
+  as.matrix()
+
+#Define color scale (0 = blue, 2 = white, 4 = red)
+heat_colors <- colorRampPalette(c("blue", "white", "red"))(100)
+heat_breaks <- seq(0, 4, length.out = 101)
+
+#Save PDF
+pdf("heatmap_markers_7clusters_clustered.pdf", width = 10, height = 6)
+pheatmap(
+  heatmap_mat,
+  cluster_rows = TRUE,
+  cluster_cols = FALSE,
+  color = heat_colors,
+  breaks = heat_breaks,
+  border_color = "grey70",
+  fontsize_row = 10,
+  fontsize_col = 10,
+  main = "Median Marker Expression Across 7 Clusters"
+)
+dev.off()
+
+```
+
+```{r}
+# Save the heatmap matrix as CSV
+write.csv(heatmap_mat, "heatmap_biopsies_selected_markers_7clusters_heatmap_values.csv", row.names = TRUE)
+```
+
+

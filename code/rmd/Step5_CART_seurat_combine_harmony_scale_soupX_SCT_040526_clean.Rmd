@@ -1,0 +1,243 @@
+---
+title: "Merge_objects_and_process"
+date: "2025-01-28"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load packages
+library(Seurat)
+library(tidyverse)
+library(ggpubr)
+library(ggExtra)
+library(gridExtra)
+library(cowplot)
+library(harmony)
+library(sctransform)
+library(future)
+```
+
+
+```{r}
+#Load in the finalized .rds from Step 4 for each library you are merging
+Kattah_1A <- readRDS("filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx_sng_DF.rds")
+Kattah_1B <- readRDS("filepath/Kattah_1B_filt_soupx_080425_QC_ADT_fmx_sng_DF.rds")
+
+```
+
+```{r}
+# Increase the maximum allowed size for globals to 20 GiB
+options(future.globals.maxSize = 20 * 1024^3)
+mem.maxVSize(128 * 1024^3) # 128 GB
+```
+
+```{r}
+# List of Seurat objects already filtered for singlets
+seurat_list <- list(Kattah_1A, Kattah_1B)
+
+# Names for each Seurat object 
+seurat_names <- c("Kattah_1A", "Kattah_1B")
+```
+
+```{r}
+# Function to filter each seurat object to the final DoubletFinder singlets
+process_seurat_object <- function(sobj) {
+  
+  # Set the default assay to RNA
+  DefaultAssay(sobj) <- "RNA"
+  
+  # Remove doublets
+  sobj <- subset(sobj, DROPLET.TYPE.FINAL == "SNG")
+  
+  # Add a library identifier
+  sobj@meta.data$LIBRARY <- sobj@meta.data$orig.ident
+  
+  return(sobj)
+}
+```
+
+
+```{r}
+# Process each Seurat object and store them in a list
+seurat_list_sng <- lapply(seurat_list, process_seurat_object)
+
+```
+
+```{r}
+#If scale.data and data layers exist (should not)
+clean_seurat_object <- function(seurat_obj) {
+  DefaultAssay(seurat_obj) <- "RNA"  # Set the active assay to RNA
+  unwanted_layers <- c("data", "scale.data")  # Define layers to remove
+  for (layer in unwanted_layers) {
+    if (layer %in% names(seurat_obj[["RNA"]]@layers)) {
+      LayerData(seurat_obj[["RNA"]], layer = layer) <- NULL
+    }
+  }
+  return(seurat_obj)
+}
+
+# Clean all Seurat objects
+seurat_list_sng <- lapply(seurat_list_sng, clean_seurat_object)
+```
+
+```{r}
+# Rename cells in each Seurat object to ensure unique identifiers
+for (i in seq_along(seurat_list_sng)) {
+  seurat_list_sng[[i]] <- RenameCells(seurat_list_sng[[i]], new.names = paste(seurat_names[i], Cells(seurat_list_sng[[i]]), sep = "_"))
+}
+
+# Merge all Seurat objects without including normalized/scaled data
+merged_obj <- merge(x = seurat_list_sng[[1]], y = seurat_list_sng[-1], merge.data = FALSE)
+```
+
+```{r}
+# Now `merged_obj` should have the raw counts data, with no normalized or scaled data 
+merged_obj
+```
+
+```{r}
+#Initiate cell cycle scoring
+s.genes <- cc.genes$s.genes
+g2m.genes <- cc.genes$g2m.genes
+```
+
+```{r}
+#Continue with cell cycle scoring
+missing_s_genes <- setdiff(s.genes, rownames(merged_obj[["RNA"]]))
+missing_g2m_genes <- setdiff(g2m.genes, rownames(merged_obj[["RNA"]]))
+
+if (length(missing_s_genes) > 0) {
+    print(paste("Missing S genes:", paste(missing_s_genes, collapse = ", ")))
+}
+
+if (length(missing_g2m_genes) > 0) {
+    print(paste("Missing G2M genes:", paste(missing_g2m_genes, collapse = ", ")))
+}
+```
+
+```{r}
+# Remove missing genes from s.genes and g2m.genes
+s.genes <- setdiff(s.genes, missing_s_genes)
+g2m.genes <- setdiff(g2m.genes, missing_g2m_genes)
+```
+
+```{r}
+# Visualize QC metrics as a violin plot
+VlnPlot(merged_obj, features = c("nFeature_RNA", "nCount_RNA", "percent.mt", "percent.ribo"), group.by = "orig.ident", ncol = 4)
+```
+
+```{r}
+# Normalize the merged object
+merged_obj_SCT <- SCTransform(merged_obj, vars.to.regress = c("percent.mt"))
+```
+
+```{r}
+#Run cell cycle scoring
+merged_obj_SCT <- CellCycleScoring(merged_obj_SCT, s.features = s.genes, g2m.features = g2m.genes, set.ident = TRUE)
+```
+
+```{r}
+# Normalize the merged object
+merged_obj_SCT <- SCTransform(merged_obj_SCT, vars.to.regress = c("percent.mt", "S.Score", "G2M.Score"))
+```
+
+```{r}
+# Perform PCA
+merged_obj_PCA <- RunPCA(merged_obj_SCT)
+DimPlot(merged_obj_PCA,
+        reduction = "pca",
+        group.by= "Phase")
+
+DimPlot(merged_obj_PCA,
+        reduction = "pca",
+        group.by= "Phase")
+```
+
+```{r}
+DimHeatmap(merged_obj_PCA, dims = 1:15, cells = 500, balanced = TRUE)
+```
+
+```{r}
+ElbowPlot(merged_obj_PCA, ndims=40)
+```
+
+```{r}
+#Run Harmony
+merged_obj_harmony <- RunHarmony(merged_obj_PCA, group.by.vars = "orig.ident", plot_convergence = TRUE)
+```
+
+```{r}
+# now that integration is complete, rejoin layers
+merged_obj_harmony[["RNA"]] <- JoinLayers(merged_obj_harmony[["RNA"]])
+```
+
+```{r}
+DimHeatmap(merged_obj_harmony, dims = 1:15, cells = 500, balanced = TRUE)
+```
+
+```{r}
+ElbowPlot(merged_obj_harmony, ndims=40)
+```
+
+```{r}
+# Run UMAP and clustering using Harmony embeddings
+merged_obj_harmony <- FindNeighbors(merged_obj_harmony, reduction = "harmony", dims = 1:30)
+merged_obj_harmony <- FindClusters(merged_obj_harmony, resolution = 1.2)
+```
+
+```{r}
+#Run UMAP
+merged_obj_harmony <- RunUMAP(merged_obj_harmony, reduction = "harmony", dims = 1:30)
+```
+
+```{r}
+DimPlot(merged_obj_harmony, reduction = "umap")
+```
+
+```{r}
+DimPlot(merged_obj_harmony, reduction = "umap", group.by = "nFeature_RNA", repel = TRUE)
+
+```
+
+```{r}
+# Normalize ADT data
+DefaultAssay(merged_obj_harmony) <- "ADT"
+merged_obj_final <- NormalizeData(merged_obj_harmony, normalization.method = "CLR", margin = 2)
+DefaultAssay(merged_obj_final) <- "SCT"
+
+# Now, we will visualize CD14 levels for RNA and protein By setting the default assay, we can visualize one or the other
+DefaultAssay(merged_obj_final) <- "ADT"
+p1 <- FeaturePlot(merged_obj_final, "CD19", cols = c("lightgrey", "darkgreen")) + ggtitle("CD19 protein")
+DefaultAssay(merged_obj_final) <- "SCT"
+p2 <- FeaturePlot(merged_obj_final, "CD19") + ggtitle("CD19 RNA")
+
+# place plots side-by-side
+p1 | p2
+```
+
+```{r}
+# Save the Seurat object to an RDS file for later use
+saveRDS(merged_obj_final, file = "filepath/carT_merged_SCT_umap_post_harmony_cellcycle_out_081325.rds")
+```
+
+```{r}
+#Ensure PCA reflects biology and not technical noise
+DefaultAssay(merged_obj_final) <- "SCT"
+
+# make sure PCA is up to date on SCT
+pc_df <- Embeddings(merged_obj_final, "pca")[, 1:20]
+qc_df <- merged_obj_final@meta.data[, c("nCount_RNA", "nFeature_RNA", "percent.mt"), drop = FALSE]
+
+cor_mat <- cor(pc_df, qc_df, use = "pairwise.complete.obs")
+
+print(round(cor_mat, 2))
+```
+
+```{r}
+DimPlot(merged_obj_final, reduction = "umap", group.by = "orig.ident")
+FeaturePlot(merged_obj_final, features = c("nCount_RNA", "percent.mt"), reduction = "umap")
+FeaturePlot(merged_obj_final, features = c("CD3D","MS4A1","LYZ","NKG7"), reduction = "umap", ncol = 2)
+```

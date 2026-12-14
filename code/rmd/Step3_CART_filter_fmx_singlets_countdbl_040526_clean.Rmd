@@ -1,0 +1,56 @@
+---
+title: "filter_to_Fmx_singlets"
+date: "2025-08-04"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load packages
+library(Seurat)
+```
+
+```{r}
+#Read in the .rds file you saved at the end of Step 2
+sobj <- readRDS("filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx.rds")
+
+sobj
+```
+
+```{r}
+#Filter to Freemuxlet singlets
+sobj_sing <- subset(sobj, subset = DROPLET.TYPE == "SNG")
+head(sobj_sing@meta.data)
+```
+
+```{r}
+# Count the number of droplets with DROPLET.TYPE = "DBL" in the original Seurat object
+dbl_count <- sum(sobj@meta.data$DROPLET.TYPE == "DBL")
+
+# Count the number of droplets with DROPLET.TYPE = "AMB" in the original Seurat object
+amb_count <- sum(sobj@meta.data$DROPLET.TYPE == "AMB")
+
+# Count the number of droplets with DROPLET.TYPE = "AMB" in the original Seurat object
+sng_count <- sum(sobj@meta.data$DROPLET.TYPE == "SNG")
+
+# Count the number of droplets with missing or empty DROPLET.TYPE in the original Seurat object
+empty_count <- sum(is.na(sobj@meta.data$DROPLET.TYPE) | sobj@meta.data$DROPLET.TYPE == "")
+
+total_count <- dbl_count + amb_count + empty_count + sng_count
+
+# Print the counts
+cat("Number of droplets with DROPLET.TYPE = 'DBL':", dbl_count, "\n")
+cat("Number of droplets with DROPLET.TYPE = 'AMB':", amb_count, "\n")
+cat("Number of droplets with DROPLET.TYPE = 'SNG':", sng_count, "\n")
+cat("Number of droplets with missing or empty DROPLET.TYPE:", empty_count, "\n")
+print(total_count)
+cat("Remember to save these counts as they will be needed for doublet finder Step 4")
+
+```
+
+```{r}
+#Save new .rds file
+saveRDS(sobj_sing, file = "filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx_sng.rds")
+```

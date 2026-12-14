@@ -1,0 +1,102 @@
+---
+title: "Obtain barcodes with CILTA reads"
+date: "2025-12-10"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load packages
+library(Seurat)
+library(Matrix)
+library(hdf5r)
+```
+
+```{r}
+#Function to extract barcodes with at least one read of CILTA
+write_gene_counts_per_barcode <- function(
+  h5_path,
+  gene = "CILTA",
+  out_prefix = "CILTA_counts"
+) {
+  x <- Read10X_h5(h5_path)
+
+  # Cell Ranger H5 can contain multiple assays (GEX, ADT, etc.)
+  if (is.list(x) && "Gene Expression" %in% names(x)) {
+    gex <- x[["Gene Expression"]]
+  } else if (inherits(x, "dgCMatrix")) {
+    gex <- x
+  } else {
+    stop("Could not find Gene Expression matrix in this H5.")
+  }
+
+  # Find the row for CILTA (prefer exact match; fall back to grep)
+  idx <- which(rownames(gex) == gene)
+  if (length(idx) == 0) {
+    idx <- grep(paste0("^", gene, "$"), rownames(gex))
+  }
+  if (length(idx) == 0) {
+    stop(paste0("Gene ", gene, " not found in rownames(). Check features.tsv.gz gene_name/gene_id."))
+  }
+  if (length(idx) > 1) {
+    warning("Multiple rows matched CILTA; using the first. Consider checking duplicates.")
+    idx <- idx[1]
+  }
+
+  counts <- as.numeric(gex[idx, ])
+  barcodes <- colnames(gex)
+
+  df_all <- data.frame(
+    barcode = barcodes,
+    counts  = counts
+  )
+
+  df_pos <- df_all[df_all$counts > 0, , drop = FALSE]
+
+  # Write the output: barcode + counts
+  write.table(df_all,
+              file = paste0(out_prefix, "_ALL.tsv"),
+              sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+  write.table(df_pos,
+              file = paste0(out_prefix, "_POS.tsv"),
+              sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+  # Summary stats
+  total_cells <- nrow(df_all)
+  pos_cells <- nrow(df_pos)
+  frac_pos <- 100 * pos_cells / total_cells
+  expr_range <- if (pos_cells > 0) range(df_pos$counts) else c(NA, NA)
+  mean_pos <- if (pos_cells > 0) mean(df_pos$counts) else NA
+
+  cat("\n==", basename(h5_path), "==\n")
+  cat("Total cells analyzed:", total_cells, "\n")
+  cat("CILTA-positive cells:", pos_cells, sprintf("(%.2f%%)\n", frac_pos))
+  cat("Expression range (positive):", paste(expr_range, collapse = "-"), "\n")
+  cat("Mean expression (positive):", round(mean_pos, 3), "\n\n")
+
+  invisible(list(all=df_all, pos=df_pos))
+}
+
+```
+
+```{r}
+#Write the output files using the function
+
+# Kattah-1A
+write_gene_counts_per_barcode(
+  h5_path = "filepath/Kattah_1A/sample_filtered_feature_bc_matrix.h5",
+  gene = "CILTA",
+  out_prefix = "Kattah_1A_CILTA"
+)
+
+# Kattah-1B
+write_gene_counts_per_barcode(
+  h5_path = "filepath/Kattah_1B/sample_filtered_feature_bc_matrix.h5",
+  gene = "CILTA",
+  out_prefix = "Kattah_1B_CILTA"
+)
+```
+

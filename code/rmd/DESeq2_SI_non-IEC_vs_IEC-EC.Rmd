@@ -1,0 +1,273 @@
+---
+title: "Deseq2_IEC-EC_vs_non-IEC-EC"
+output: html_document
+date: "2026-10-12"
+```
+
+
+#for Xenium we start from here I have h5ad we want to convert to Seurat obj, since we don't need xy it is ok to use this
+
+```{python}
+run first part using Jupyter notebook:first_steps_to_convert_h5ad_to_seurat.ipynb
+```
+
+```{r}
+library(Seurat)
+library(SeuratDisk)
+library(SeuratData)
+
+Raw_data <- Read10X(data.dir = '/path/matrix_file')
+```
+
+```{r}
+metadata <- read.csv('/path/metadata.csv', row.names = 1)
+```
+
+```{r}
+#create seurat obj
+RNA_seurat <- CreateSeuratObject(counts = Raw_data, meta.data = metadata)
+```
+
+```{r}
+table(RNA_seurat@meta.data[["X26_09_26_Location_SI_colon"]])
+# or
+unique(RNA_seurat$X26_09_26_Location_SI_colon)
+```
+
+
+```{r}
+RNA_SI <- subset(RNA_seurat, subset = X26_09_26_Location_SI_colon == "SI")
+```
+
+
+
+```{r}
+library(dplyr)
+library(Seurat)
+library(DESeq2)
+
+lab <- "X26_10_19_Condition_by_timepoint_combined_location"
+
+samp <- RNA_SI@meta.data %>%
+  filter(grepl("^(non-)?IEC-EC", .data[[lab]])) %>%      # drops HC, GVHD, ICI, Unassigned
+  distinct(label = .data[[lab]]) %>%
+  mutate(
+    group      = ifelse(grepl("^non-IEC-EC", label), "nonIEC", "IEC"),
+    core       = sub("_(SI|colon)$", "", label),          # 'IEC-EC11A_SI' -> 'IEC-EC11A'
+    core       = sub("^(non-)?IEC-EC", "", core),         # -> '11A'
+    timepoint  = ifelse(grepl("[A-C]$", core), sub(".*([A-C])$", "\\1", core), NA),
+    patient    = sub("[A-C]$", "", core),                 # -> '11'
+    patient_id = paste0(group, "-", patient)              # "IEC-11", "nonIEC-1"
+  ) %>%
+  arrange(group, as.integer(patient), timepoint)          # natural order (1-13)
+
+print(samp, n = 60)
+
+# map back to cells
+idx <- match(RNA_SI@meta.data[[lab]], samp$label)
+RNA_SI$group      <- samp$group[idx]
+RNA_SI$patient_id <- samp$patient_id[idx]
+RNA_SI$timepoint  <- samp$timepoint[idx]
+
+RNA_SI <- subset(RNA_SI, subset = !is.na(group))
+
+# natural patient order in the table
+pid_levels <- samp %>% distinct(group, patient, patient_id) %>% pull(patient_id)
+RNA_SI$patient_id <- factor(RNA_SI$patient_id, levels = pid_levels)
+table(RNA_SI$patient_id, RNA_SI$group)
+```
+
+
+
+```{r}
+# Aggregate raw counts per patient (timepoints pooled)
+pb <- AggregateExpression(
+  RNA_SI,
+  group.by = c("patient_id", "group"),
+  assays = "RNA",
+  return.seurat = FALSE
+)
+
+cts_all <- pb$RNA                       
+cts_all <- round(as.matrix(cts_all))    
+
+colnames(cts_all)
+dim(cts_all)
+```
+
+```{r}
+colData_all <- data.frame(samples = colnames(cts_all))
+
+colData_all <- colData_all %>%
+  mutate(
+    condition = case_when(
+      grepl("^nonIEC", samples) ~ "non_IEC_EC",  
+      grepl("^IEC",    samples) ~ "IEC_EC",
+      TRUE ~ NA_character_
+    )
+  )
+
+rownames(colData_all) <- colData_all$samples
+
+table(colData_all$condition, useNA = "ifany")  
+stopifnot(all(colnames(cts_all) == rownames(colData_all)))
+```
+
+
+```{r}
+colData_all$condition <- relevel(factor(colData_all$condition), ref = "non_IEC_EC")
+
+dds_all <- DESeqDataSetFromMatrix(
+  countData = cts_all,
+  colData   = colData_all,
+  design    = ~ condition
+)
+
+keep <- rowSums(counts(dds_all)) >= 1
+dds_all <- dds_all[keep, ]
+nrow(dds_all)
+
+dds_all <- DESeq(dds_all)
+res_all <- results(dds_all, contrast = c("condition", "IEC_EC", "non_IEC_EC"))
+summary(res_all)
+
+#write to csv file
+write.csv(res_all, file = "res_all_IEC-ECvsnon-IEC-EC_SI.csv")
+```
+
+```{r}
+head(res_all)
+```
+
+
+
+```{r}
+library(ggplot2)
+library(ggrepel)
+library(dplyr)
+
+res_volc <- as.data.frame(res_all) %>%
+  tibble::rownames_to_column("gene") %>%
+  filter(!is.na(padj)) %>%
+  mutate(
+    sig = case_when(
+      padj < 0.1 & log2FoldChange >  0.5 ~ "Up in IEC-EC",
+      padj < 0.1 & log2FoldChange < -0.5 ~ "Up in non-IEC-EC",
+      TRUE ~ "ns"
+    ),
+    label = ifelse(abs(log2FoldChange) > 1.8 & sig != "ns", gene, NA)
+  )
+
+p_volc <- ggplot(res_volc, aes(x = log2FoldChange, y = -log10(padj), color = sig)) +
+  geom_point(alpha = 0.7, size = 1.8) +
+  scale_color_manual(values = c("Up in IEC-EC"      = "firebrick",
+                                "Up in non-IEC-EC"  = "steelblue",
+                                "ns"                = "grey70")) +
+  geom_hline(yintercept = -log10(0.1), linetype = "dashed") +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed") +
+  geom_text_repel(aes(label = label), na.rm = TRUE,
+                  size = 4, fontface = "italic",          # italic gene labels
+                  max.overlaps = Inf, box.padding = 0.4,
+                  show.legend = FALSE) +
+  labs(x = "log2 fold change (IEC-EC vs non-IEC-EC)",
+       y = "-log10(adjusted p-value)",
+       color = NULL,
+       title = "SI: IEC-EC vs non-IEC-EC") +
+  theme_classic()
+
+p_volc
+
+# Save PDF and JPEG
+ggsave("Volcano_SI_IEC_vs_nonIEC.pdf",  p_volc, width = 7, height = 6)
+ggsave("Volcano_SI_IEC_vs_nonIEC.jpeg", p_volc, width = 7, height = 6,
+       dpi = 300, quality = 100)
+```
+
+```{r}
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+library(dplyr)
+
+# 1. Select genes and define direction
+sig_df <- as.data.frame(res_all) %>%
+  tibble::rownames_to_column("gene") %>%
+  filter(!is.na(padj), padj < 0.1, abs(log2FoldChange) > 1.8) %>%
+  mutate(direction = ifelse(log2FoldChange > 0, "Up in IEC-EC", "Up in non-IEC-EC"))
+
+table(sig_df$direction)
+
+# 2. Matrix: log2 normalized counts, z-scored per gene
+mat   <- log2(counts(dds_all, normalized = TRUE)[sig_df$gene, , drop = FALSE] + 1)
+mat.z <- t(scale(t(mat)))
+
+ok     <- complete.cases(mat.z)
+mat.z  <- mat.z[ok, , drop = FALSE]
+sig_df <- sig_df[ok, ]
+
+col_split <- factor(sig_df$direction,
+                    levels = c("Up in IEC-EC", "Up in non-IEC-EC"))
+
+# 3. Patient labels and annotation (computed before transposing)
+pt_id     <- sub("_(non)?IEC$", "", colnames(mat.z))
+condition <- colData_all[colnames(mat.z), "condition"]
+
+# Transpose: rows = patients, columns = genes
+mat.h <- t(mat.z)
+
+ha <- rowAnnotation(
+  Condition = condition,
+  col = list(Condition = c(IEC_EC = "firebrick", non_IEC_EC = "orange")),
+  annotation_name_side = "top",
+  annotation_name_gp = gpar(fontsize = 12),
+  annotation_legend_param = list(
+    title_gp  = gpar(fontsize = 12, fontface = "bold"),
+    labels_gp = gpar(fontsize = 11)
+  )
+)
+
+# 4. Build heatmap
+mm_per_gene <- 7      # width per gene
+mm_per_pt   <- 7      # height per patient
+
+ht <- Heatmap(
+  mat.h,
+  name = "Z-score",
+  col = colorRamp2(c(-2, 0, 2), c("navy", "white", "firebrick")),
+  column_split = col_split,
+  cluster_column_slices = FALSE,       # Up block left, Down block right
+  cluster_columns = TRUE,              # genes clustered within each block
+  cluster_rows = TRUE,                 # patients (unsupervised)
+  row_labels = pt_id,
+  left_annotation = ha,
+  column_title_gp = gpar(fontsize = 14, fontface = "bold"),
+  column_gap = unit(4, "mm"),
+  column_names_gp = gpar(fontsize = 13, fontface = "italic"),   # italic gene names
+  column_names_rot = 90,
+  row_names_gp = gpar(fontsize = 12),
+  border = TRUE,
+  width  = unit(ncol(mat.h) * mm_per_gene, "mm"),
+  height = unit(nrow(mat.h) * mm_per_pt, "mm"),
+  heatmap_legend_param = list(
+    title_gp  = gpar(fontsize = 12, fontface = "bold"),
+    labels_gp = gpar(fontsize = 11)
+  )
+)
+
+# 5. Figure size from content
+fig_w <- ncol(mat.h) * mm_per_gene / 25.4 + 7   # body + dendrogram, annotation, patient labels, legend
+fig_h <- nrow(mat.h) * mm_per_pt   / 25.4 + 6   # body + titles, dendrogram, gene labels
+
+# 6. Save PDF
+pdf("Heatmap_SI_IEC_vs_nonIEC_horizontal.pdf", width = fig_w, height = fig_h)
+draw(ht, padding = unit(c(5, 5, 5, 5), "mm"))
+dev.off()
+
+# 7. Save JPEG
+jpeg("Heatmap_SI_IEC_vs_nonIEC_horizontal.jpeg", width = fig_w, height = fig_h,
+     units = "in", res = 300, quality = 100)
+draw(ht, padding = unit(c(5, 5, 5, 5), "mm"))
+dev.off()
+```
+
+

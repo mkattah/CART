@@ -1,0 +1,35 @@
+name: cellcharter_env
+channels:
+  - conda-forge
+  - bioconda
+  - pytorch
+dependencies:
+  - python=3.10
+  - pip
+  - numpy<2
+  - pandas
+  - scipy
+  - matplotlib
+
+  # single-cell / spatial
+  - anndata
+  - scanpy
+  - squidpy>=1.6.5
+
+  # spatialdata ecosystem
+  - spatialdata
+  - spatialdata-plot
+  - rasterio
+  - sknw
+
+  # torch (CPU-safe)
+  - pytorch
+  - cpuonly
+
+  # jupyter kernel
+  - ipykernel
+
+  # pip-only packages
+  - pip:
+      - cellcharter==0.3.5
+      - torchgmm==0.1.4

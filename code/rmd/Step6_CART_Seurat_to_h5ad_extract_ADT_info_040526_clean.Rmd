@@ -1,0 +1,121 @@
+---
+title: "Seurat to H5ad"
+date: "2025-03-19"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This is for converting a seurat object to an h5ad in Seurat version 5.
+
+```{r}
+library(Seurat)
+library(rliger)
+library(scCustomize)
+library(qs)
+library(SeuratDisk)
+```
+
+```{r}
+sobj <- readRDS("carT_merged_SCT_umap_post_harmony_cellcycle_out_081325.rds")
+```
+
+```{r}
+library(scCustomize)
+
+#Make SCT only h5ad
+DefaultAssay(sobj) <- "SCT"  # optional, but fine
+
+outdir <- "outdirpath"
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+
+scCustomize::as.anndata(
+  x = sobj,
+  file_path = outdir,
+  file_name = "carT_merged_SCT_umap_post_harmony_cellcycle_out_081325_SCT.h5ad",
+  assay = "SCT",              # explicitly use SCT
+  main_layer = "data",        # becomes AnnData .X
+  other_layers = "counts"     # becomes an AnnData layer
+)
+```
+
+
+```{r}
+#Make ADT only h5ad
+DefaultAssay(sobj) <- "ADT"
+
+# 1) Keep ONLY ADT so features can't get mixed up
+sobj_adt <- DietSeurat(
+  sobj,
+  assays = "ADT",
+  dimreducs = NULL,
+  graphs = NULL
+)
+
+# 2) Choose what goes into AnnData .X:
+#    - for ADT, "data" is usually CLR-normalized if it exists
+#    - otherwise fall back to "counts"
+main_layer <- if (nrow(GetAssayData(sobj_adt, assay = "ADT", layer = "data")) > 0) "data" else "counts"
+
+# 3) Export: if X is "data", also include "counts" as a layer; if X is "counts", don't duplicate layers
+scCustomize::as.anndata(
+  x = sobj_adt,
+  file_path = outdir,
+  file_name = "carT_merged_SCT_umap_post_harmony_cellcycle_out_081325_ADT.h5ad",
+  assay = "ADT",
+  main_layer = main_layer,
+  other_layers = if (main_layer == "data") "counts" else NULL
+)
+
+```
+
+```{r}
+#To get files necessary for the CarT_biopsy_addingcounts_ADT_040526_clean.ipynb notebook (when later adding the ADT layer to the SCT h5ad to make joint h5ad):
+
+# Load necessary libraries
+library(Seurat)
+library(SeuratDisk)
+library(Matrix)
+
+# Extract raw ADT counts and metadata
+adt_counts <- GetAssayData(sobj[["ADT"]], layer = "counts")
+cell_metadata <- sobj@meta.data
+
+# paths
+mtx_file      <- file.path(outdir, "adt_counts.mtx")
+meta_file     <- file.path(outdir, "cell_metadata.csv")
+features_file <- file.path(outdir, "adt_features.csv")
+
+# Save as .mtx and .tsv
+writeMM(adt_counts, mtx_file)
+write.csv(cell_metadata, meta_file)
+write.csv(data.frame(feature = rownames(adt_counts)), features_file, row.names = FALSE)
+
+```
+
+Then, go to jupyter notebook: CarT_biopsy_addingcounts_ADT_040526_clean.ipynb
+
+
+
+
+Option #2:
+If you have an issue with not all genes exporting to cellxgene:
+
+```{r}
+sobj_copy <- sobj
+sobj_copy[["SCT"]] <- as(object = sobj_copy[["SCT"]], Class = "Assay")
+```
+
+```{r}
+sobj_copy[["SCT"]]@scale.data <- matrix(numeric(0), nrow = 0, ncol = 0)
+```
+
+```{r}
+SaveH5Seurat(sobj_copy, filename = "yourfilepath/yourfile.h5seurat", overwrite = TRUE)
+```
+
+```{r}
+# Convert the .h5Seurat file to .h5ad format
+Convert("yourfilepath/yourfile.h5seurat", dest = "h5ad")
+```

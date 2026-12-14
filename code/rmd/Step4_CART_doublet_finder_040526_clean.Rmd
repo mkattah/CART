@@ -1,0 +1,135 @@
+---
+title: "doubletfinder"
+output: html_document
+date: "2025-08-04"
+---
+
+```{r setup, include=FALSE}
+dir.create("figs", showWarnings = FALSE)
+knitr::opts_chunk$set(fig.path = "figs/", dev = "png")  
+options(bitmapType = "cairo")                           
+
+```
+
+```{r}
+#Load packages
+library(Seurat)
+library(tidyverse)
+library(DoubletFinder)
+library(glmGamPoi)
+library(future)
+```
+
+```{r}
+# Increase the maximum allowed size for globals to 2 GiB
+options(future.globals.maxSize = 2048 * 1024 * 1024) # Set to 2 GiB
+```
+
+```{r}
+#Read in the .rds file saved at the end of Step 3
+#Set 
+sObj =  readRDS("filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx_sng.rds") 
+  NSAMPLES = 7 ## REPLACE WITH NUMBER OF SAMPLES/PATIENTS 
+  FMX_DBL = 789 ## REPLACE WITH number of doublets from Step 3
+  FMX_SNG = ncol(sObj) # number of singlets from freemuxlet
+  npcs = 30 ##  adjust if you want, number of PCs for doubletfinder
+```
+
+```{r}
+#Estimating doublet rates
+INTER_DBL_RATE = FMX_DBL/(FMX_DBL+FMX_SNG)
+  INTRA_DBL_RATE = INTER_DBL_RATE/(NSAMPLES-1)
+  nExp_poi = INTRA_DBL_RATE*FMX_SNG # number of doublets to get
+  print(sprintf("\nRunning doublet finder with intra-individual DBL rate, and num remaining doublets %s", INTRA_DBL_RATE, nExp_poi ))
+  print("\tRunning Seurat pipeline to make SCT-based UMAP/clustering for the use in DoubletFinder")
+ sngObj = sObj # copy the seurat obj to create a temporary object to run doublet finder
+  sngObj <- SCTransform(sngObj, verbose = FALSE)
+  sngObj <- RunPCA(sngObj, npcs=npcs, verbose = FALSE)
+  sngObj <- RunUMAP(sngObj, dims = 1:npcs, verbose = FALSE)
+  sngObj <- FindNeighbors(sngObj, dims = 1:npcs, verbose = FALSE)
+  sngObj <- FindClusters(sngObj, verbose = FALSE)
+```
+
+
+```{r}
+#Find the best neighborhood size for detecting doublets
+print("\tEstimating pK")
+  sweep.res.list <- paramSweep(sngObj, PCs = 1:npcs, sct = TRUE)
+  sweep.stats <- summarizeSweep(sweep.res.list, GT = FALSE)
+  bcmvn <- find.pK(sweep.stats)
+  pK = as.numeric(as.vector(bcmvn[ bcmvn$BCmetric == max(bcmvn$BCmetric) ,]$pK))
+cat("\tChosen pK: ", pK, "\n")
+```
+
+
+```{r}
+# The modeling of homotypic doublets requires celltype annotation. In place of the celltype annotation, using the cluster identity as celltype labels (as suggested by the authors of doubletFinder) - since clusters should correspond to different celltypes
+  annotations = sngObj@active.ident
+  homotypic.prop <- modelHomotypic(annotations)           ## ex: annotations <- sObj@meta.data$ClusteringResults
+  nExp_poi.adj <- ceiling(nExp_poi*(1-homotypic.prop))
+
+  print(paste("\tEstimated no. of heterotypic doublets:", nExp_poi.adj))
+```
+
+
+```{r}
+# Initializing doubletF_stat as a list and adding some initial statistics
+doubletF_stat = list()
+doubletFinderCalls = c()
+
+# Assuming sng.cells is the list of cell names in your Seurat object
+sng.cells = colnames(sngObj)
+doubletF_stat[["nCells"]] = length(sng.cells)
+
+# Print message indicating DoubletFinder is running
+cat("\tRunning DoubletFinder", "\n")
+
+# Run DoubletFinder
+sngObj <- doubletFinder(sngObj, PCs = 1:npcs, pN = 0.25, pK = pK, nExp = nExp_poi.adj, reuse.pANN = FALSE, sct = TRUE) #CHANGE "FALSE" TO "NULL" IF erroring. 
+
+# Add the metadata from DoubletFinder to your Seurat object
+score_index = grep("^pANN", colnames(sngObj@meta.data))[1]
+ind_index = grep("^DF", colnames(sngObj@meta.data))[1]
+dfCalls = data.frame(sngObj@meta.data[, c(ind_index, score_index)])
+colnames(dfCalls) = c("doubletFinderCalls", "doubletFinderScore")
+rownames(dfCalls) = rownames(sngObj@meta.data)
+```
+
+```{r}
+# Initialize doubletF_stat list to store statistics
+doubletF_stat = list()
+doubletF_stat[["nCells"]] = ncol(sngObj)  # Number of cells used for DoubletFinder analysis
+doubletF_stat[["nPCs"]] = npcs
+doubletF_stat[["pK"]] = pK
+doubletF_stat[["nDFSng"]] = sum(dfCalls$doubletFinderCalls == "Singlet")
+doubletF_stat[["nDFDbl"]] = sum(dfCalls$doubletFinderCalls == "Doublet")
+
+sObj@misc$scStat$doubletF_stat = doubletF_stat
+
+sObj = AddMetaData(sObj, metadata = dfCalls)
+# Now you want to work with the sObj
+```
+
+```{r}
+head(sObj)
+```
+
+```{r}
+#Rename the doublet calls
+sObj@meta.data$DROPLET.TYPE.FINAL = ifelse(
+    sObj$DROPLET.TYPE == "AMB", "AMB", ifelse(
+      sObj$DROPLET.TYPE == "DBL", "Inter.DBL", ifelse(
+        sObj$doubletFinderCalls == "Doublet", "Intra.DBL", "SNG"
+      ) 
+    )
+  )
+```
+
+```{r}
+head(sObj)
+```
+
+```{r}
+#Save new .rds rile
+saveRDS(sObj, file = "filepath/Kattah_1A_filt_soupx_080425_QC_ADT_fmx_sng_DF.rds")
+```

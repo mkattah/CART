@@ -1,0 +1,260 @@
+---
+title: "CART_barcode_filtering"
+date: "2025-08-04"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load packages
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(tidyr)
+library(tibble)
+library(SoupX)
+library(DropletUtils)
+```
+```{r}
+# Increase the maximum allowed size
+options(future.globals.maxSize = 20 * 1024^3)
+```
+
+```{r}
+# Load filtered matrix
+filtered_matrix <- Read10X_h5(filename = "filepath/sample_filtered_feature_bc_matrix.h5")
+```
+
+```{r}
+# Load raw matrix
+raw_matrix <- Read10X_h5(filename = "filepath/raw_feature_bc_matrix.h5")
+```
+
+```{r}
+filtered_gene_expression <- filtered_matrix[["Gene Expression"]]
+raw_gene_expression <- raw_matrix[["Gene Expression"]]
+```
+
+```{r}
+# Ensure matrices have the same genes in the same order
+if (!all(rownames(filtered_gene_expression) == rownames(raw_gene_expression))) {
+  stop("Genes in raw and filtered matrices do not match.")
+}
+```
+
+```{r}
+# Initialize the Seurat object
+Kattah_1A_filt <- CreateSeuratObject(counts = filtered_gene_expression, project = "Kattah_1A_filt_080425", min.cells = 0, min.features = 0)
+Kattah_1A_filt
+```
+
+```{r}
+# Initialize SoupChannel with the raw and filtered Gene Expression data
+soup_channel <- SoupChannel(raw_gene_expression, filtered_gene_expression)
+soup_channel
+```
+
+```{r}
+#Run normalization, PCA and UMAP. SoupX requires clusters to define marker genes.
+Kattah_1A_filt    <- SCTransform(Kattah_1A_filt, verbose = F, method= "glmGamPoi")
+Kattah_1A_filt    <- RunPCA(Kattah_1A_filt)
+Kattah_1A_filt    <- RunUMAP(Kattah_1A_filt, dims = 1:30, verbose = F)
+Kattah_1A_filt    <- FindNeighbors(Kattah_1A_filt, dims = 1:30, verbose = F)
+Kattah_1A_filt    <- FindClusters(Kattah_1A_filt, verbose = T)
+```
+
+```{r}
+#After clustering is obtained, it can be added to the channel using setClusters.
+meta<- Kattah_1A_filt@meta.data
+umap<- Kattah_1A_filt@reductions$umap@cell.embeddings
+names<- setNames(meta$seurat_clusters, rownames(meta))
+soup_channel  <- setClusters(soup_channel, setNames(meta$seurat_clusters, rownames(meta)))
+soup_channel  <- setDR(soup_channel, umap)
+head(meta)
+```
+
+```{r}
+#With defined clusters, run the main SoupX function, calculating ambient RNA profile
+soup_channel  <- autoEstCont(soup_channel)
+```
+
+```{r}
+#View genes with highest expression in background. These are often enriched for ribosomal proteins.
+head(soup_channel$soupProfile[order(soup_channel$soupProfile$est, decreasing = T), ], n = 20)
+```
+
+```{r}
+#We will use roundToInt option to make sure we output integer matrix
+adj.matrix  <- adjustCounts(soup_channel, roundToInt = T)
+```
+
+```{r}
+# Initialize a new Seurat object soup-corrected reads
+Kattah_1A_filt_soupx_080425 <- CreateSeuratObject(counts = adj.matrix, project = "Kattah_1A_filt_080425", min.cells = 3, min.features = 100)
+Kattah_1A_filt_soupx_080425
+```
+
+
+```{r}
+# Lets examine a few genes in the first thirty cells
+counts_data <- GetAssayData(object = Kattah_1A_filt_soupx_080425, slot = "counts")
+subset_data <- counts_data[c("CD3D", "TCL1A", "MS4A1"), 1:30]
+print(subset_data)
+```
+
+```{r}
+#Stash percent.mt
+Kattah_1A_filt_soupx_080425[["percent.mt"]] <- PercentageFeatureSet(Kattah_1A_filt_soupx_080425, pattern = "^MT-")
+head(Kattah_1A_filt_soupx_080425@meta.data, 5)
+```
+
+```{r}
+#Stash percent.ribo
+Kattah_1A_filt_soupx_080425[["percent.ribo"]] <-
+  PercentageFeatureSet(Kattah_1A_filt_soupx_080425, pattern = "^RP[SL]")
+```
+
+```{r}
+# Visualize QC metrics as a violin plot
+VlnPlot(Kattah_1A_filt_soupx_080425, features = c("nFeature_RNA", "nCount_RNA", "percent.mt", "percent.ribo"), ncol = 4)
+```
+
+```{r}
+#View more QC metrics
+plot1 <- FeatureScatter(Kattah_1A_filt_soupx_080425, feature1 = "nCount_RNA", feature2 = "percent.mt") + theme(axis.text = element_text(size = 8),  # Adjust axis text size
+        axis.title = element_text(size = 9), # Adjust axis title size
+        plot.title = element_text(size = 10), 
+        legend.position = "none") # Adjust plot title size
+
+plot2 <- FeatureScatter(Kattah_1A_filt_soupx_080425, feature1 = "nCount_RNA", feature2 = "nFeature_RNA") + 
+  theme(axis.text = element_text(size = 8),
+        axis.title = element_text(size = 9),
+        plot.title = element_text(size = 10), 
+        legend.position = "none")
+
+# Prepare the scatter plot using FeatureScatter
+plot3 <- FeatureScatter(Kattah_1A_filt_soupx_080425, feature1 = "percent.mt", feature2 = "nFeature_RNA") +
+  theme(axis.text = element_text(size = 8),  # Adjust axis text size
+        axis.title = element_text(size = 9), # Adjust axis title size
+        plot.title = element_text(size = 10), # Adjust plot title size
+        legend.position = "none")  + scale_y_log10()     
+
+# Prepare the scatter plot using FeatureScatter
+plot4 <- FeatureScatter(Kattah_1A_filt_soupx_080425, feature1 = "percent.ribo", feature2 = "nCount_RNA") +
+  theme(axis.text = element_text(size = 8),  # Adjust axis text size
+        axis.title = element_text(size = 9), # Adjust axis title size
+        plot.title = element_text(size = 10), # Adjust plot title size
+        legend.position = "none")  + scale_y_log10()      
+
+# Prepare the scatter plot using FeatureScatter
+plot5 <- FeatureScatter(Kattah_1A_filt_soupx_080425, feature1 = "percent.ribo", feature2 = "nFeature_RNA") +
+  theme(axis.text = element_text(size = 8),  # Adjust axis text size
+        axis.title = element_text(size = 9), # Adjust axis title size
+        plot.title = element_text(size = 10), # Adjust plot title size
+        legend.position = "none")  + scale_y_log10()      
+
+plot1 + plot2 + plot3 + plot4 + plot5
+``` 
+
+```{r}
+#Extract nFeature_RNA into a data frame for the next step
+print(head(Kattah_1A_filt_soupx_080425@meta.data))
+
+# Extracting nFeature_RNA from Seurat object
+# Ensure you are accessing the correct slot. This command assumes Seurat v3 or similar setup.
+if ("nFeature_RNA" %in% colnames(Kattah_1A_filt_soupx_080425@meta.data)) {
+  nFeature_RNA_data <- Kattah_1A_filt_soupx_080425@meta.data$nFeature_RNA
+} else {
+  stop("nFeature_RNA not found in Seurat object meta data")
+}
+
+df <- data.frame(nFeature_RNA = nFeature_RNA_data)
+
+# Checking the first few entries of df to ensure data was extracted
+head(df)
+```
+
+```{r}
+# Create the density plot with log-scaling of nFeature_RNA
+density_plot <- ggplot(df, aes(x = nFeature_RNA)) +
+  geom_density() +
+  scale_x_log10(
+    breaks = c(1, 10, 100, 200, 300, 400, 500, 1000, 2000, 3000, 4000, 5000, 10000),
+    labels = c("1", "10", "100", "200", "300", "400", "500", "1k", "2k", "3k", "4k", "5k", "10k")
+  ) +
+  ggtitle("Density Plot of nFeature_RNA") +
+  xlab("Log-scaled nFeature_RNA") +
+  ylab("Density") +
+  theme_minimal()  # Applies a minimalistic theme
+
+# Print the plot
+print(density_plot)
+```
+
+```{r}
+#Filter cells based on visualized QC metrics from above
+Kattah_1A_filt_soupx_080425_QC <- subset(Kattah_1A_filt_soupx_080425, subset = nFeature_RNA > 400 & percent.mt < 25)
+
+ncol(Kattah_1A_filt_soupx_080425_QC)
+
+VlnPlot(object = Kattah_1A_filt_soupx_080425_QC, 
+        features = c("nFeature_RNA",
+                   "nCount_RNA",
+                   "percent.mt"),
+        ncol = 3)
+
+```
+
+```{r}
+saveRDS(Kattah_1A_filt_soupx_080425_QC, "/filepath/Kattah_1A_filt_soupx_080425_QC.rds")
+```
+
+```{r}
+#Filter ADT barcodes to the filtered RNA barcodes
+adt <- filtered_matrix[["Antibody Capture"]]
+
+# Subset to barcodes that match the RNA cells
+adt <- adt[, colnames(adt) %in% colnames(Kattah_1A_filt_soupx_080425_QC)]
+adt <- adt[, match(colnames(Kattah_1A_filt_soupx_080425_QC), colnames(adt))]  # ensure correct order
+
+```
+
+```{r}
+#Add ADT to the object
+Kattah_1A_filt_soupx_080425_QC[["ADT"]] <- CreateAssayObject(counts = adt)
+```
+
+```{r}
+#Write new barcodes file
+Kattah_1A_filt_soupx_080425_QC_barcodes_NEW <- colnames(Kattah_1A_filt_soupx_080425_QC)
+write.table(Kattah_1A_filt_soupx_080425_QC_barcodes_NEW, file = "filepath/Kattah_1A_filt_soupx_080425_QC_barcodes_NEW.tsv", sep = "\t", row.names = FALSE, col.names = FALSE, quote = FALSE)
+
+# Read the barcodes file
+Kattah_1A_filt_soupx_080425_QC_barcodes_NEW <- read.table("filepath/Kattah_1A_filt_soupx_080425_QC_barcodes_NEW.tsv", header = FALSE)
+
+# Count the number of barcodes
+num_barcodes_new <- nrow(Kattah_1A_filt_soupx_080425_QC_barcodes_NEW)
+print(num_barcodes_new)
+```
+
+```{r}
+# Read the old barcodes file
+Kattah_1A_barcodes_old <- read.table("filepath/sample_filtered_barcodes.csv", header = FALSE)
+
+# Count the number of barcodes to see how many were cut
+num_barcodes_old <- nrow(Kattah_1A_barcodes_old)
+print(num_barcodes_old)
+```
+
+```{r}
+#Save .rds file with ADT
+saveRDS(Kattah_1A_filt_soupx_080425_QC, file = "filepath/Kattah_1A_filt_soupx_080425_QC_ADT.rds")
+```
+
+```{r}
+sessionInfo()
+```
+
