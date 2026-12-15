@@ -1,6 +1,6 @@
-# Patient IDs were changed after the first submission. The table below maps the original IDs to the current IDs. Use the current IDs for all analyses and figures; original IDs may still appear in files generated before the revision.\
+### Patient IDs were changed after the first submission. The table below maps the original IDs to the current IDs. Use the current IDs for all analyses and figures; original IDs may still appear in files generated before the revision.
 
-| Original ID | Current ID | Group |\
+| Original ID | Current ID | Group |
 |---|---|---|\
 | 9   | IEC-EC1     | IEC-EC |\
 | 10A | IEC-EC2A    | IEC-EC |\
