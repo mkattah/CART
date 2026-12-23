@@ -12,7 +12,7 @@ Raw and processed data files are available through GEO and FigShare.
 
 - `code/`
   - `rmd/`: R Markdown files
-  - `ipynb/`: Jupyter notebooks
+  - `jpynb/`: Jupyter notebooks
   - `yml_files/`: YAML files to recreate the Python conda environments
 
 ## Environments
